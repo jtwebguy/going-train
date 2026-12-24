@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Going Train: the automatic</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;overflow:hidden;background:#2c4740;color:#eef2ee;font:16px/1.4 "Avenir Next","Segoe UI",system-ui,sans-serif}
+#view{position:absolute;inset:0;touch-action:none}
+#view canvas{display:block}
+#panel{position:absolute;left:16px;top:16px;width:290px;max-height:calc(100% - 32px);overflow:auto;background:#1d312cf2;border-radius:10px;padding:14px 16px}
+a{color:#f0c25a}
+#card{background:#e8d3a0;color:#33291a;border-radius:6px;padding:10px 12px;margin:10px 0;min-height:8.4em}
+#card b{display:block;font-size:1.15rem}
+#status{margin:0 0 10px;font-variant-numeric:tabular-nums}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+button{font:inherit;color:inherit;background:#3d5d54;border:0;border-radius:6px;min-height:38px;padding:0 12px;cursor:pointer}
+button:hover{background:#4b7065}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #f0c25a;outline-offset:2px}
+label{display:block;margin:4px 0 8px}
+input{width:100%;accent-color:#f0c25a}
+summary{cursor:pointer}
+#next{background:#f0c25a;color:#33291a;font-weight:600}
+#list{display:grid;gap:4px;margin-top:8px}
+#list button{text-align:left;min-height:32px}
+#list .off{background:#6b4a2c}
+@media(max-width:700px){#panel{left:8px;right:8px;top:auto;bottom:8px;width:auto;max-height:46%;padding:10px 12px}#card{min-height:0;margin:6px 0}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="view"></div>
+<div id="panel">
+<a href="./#1">All watches</a> · Watch 2
+<div id="card" role="status"><b>Loading the bench</b>This page needs WebGL and an internet connection.</div>
+<p id="status"></p>
+<div class="row"><button id="next" hidden>Next watch</button><button id="flip">Flip watch</button><button id="auto">Strip it for me</button></div>
+<label>Spread the parts <input id="spread" type="range" min="0" max="1" step=".01" value="0"></label>
+<details><summary>All parts</summary><div id="list"></div></details>
+</div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const $ = id => document.getElementById(id), view = $("view"), PI = Math.PI;
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+view.append(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#2c4740");
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), .04).texture;
+scene.environmentIntensity = .5;
+const camera = new THREE.PerspectiveCamera(38, 1, 1, 900);
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enableDamping = true; orbit.minDistance = 25; orbit.maxDistance = 420; orbit.target.set(0, 10, 0);
+const sun = new THREE.DirectionalLight("#fff3dd", 1.5);
+sun.position.set(-50, 110, 40); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0006; sun.shadow.normalBias = .08;
+Object.assign(sun.shadow.camera, { left: -110, right: 110, top: 110, bottom: -110, far: 300 });
+scene.add(sun);
+const mat = new THREE.Mesh(new THREE.PlaneGeometry(900, 900).rotateX(-PI / 2), new THREE.MeshStandardMaterial({ color: "#223c35", roughness: .95 }));
+mat.receiveShadow = true; scene.add(mat);
+
+// ---- Shapes. Drawn in plan (x, z) and extruded towards the case back (-y).
+const canvasTex = (w, h, draw) => { const c = document.createElement("canvas"); c.width = w; c.height = h; draw(c.getContext("2d")); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; };
+const stripes = canvasTex(64, 8, g => { const f = g.createLinearGradient(0, 0, 64, 0); f.addColorStop(0, "#fff"); f.addColorStop(1, "#a9adb1"); g.fillStyle = f; g.fillRect(0, 0, 64, 8); });
+stripes.wrapS = stripes.wrapT = THREE.RepeatWrapping; stripes.repeat.set(.5, .5); stripes.rotation = .6;
+const LOOK = {
+  steel: { color: "#c9ced3", metalness: 1, roughness: .22 }, brushed: { color: "#aeb4ba", metalness: 1, roughness: .42 },
+  bridge: { color: "#dde0e2", metalness: 1, roughness: .33, map: stripes }, brass: { color: "#d9a94e", metalness: 1, roughness: .28 },
+  blue: { color: "#1f3f9e", metalness: .9, roughness: .25 }, ruby: { color: "#d01f4e", roughness: .1, emissive: "#40000f" },
+  spring: { color: "#5f7fb5", metalness: 1, roughness: .3 }, leather: { color: "#26364f", roughness: .8 },
+  thread: { color: "#d8c9a8", roughness: .9 }, glass: { color: "#ffffff", roughness: .03, transparent: true, opacity: .16 }
+};
+let cur; // the part being built
+const look = k => cur.mats[k] ||= new THREE.MeshStandardMaterial(LOOK[k]);
+const put = (k, geo, x = 0, y = 0, z = 0) => {
+  const m = new THREE.Mesh(geo, typeof k === "string" ? look(k) : k);
+  m.position.set(x, y, z); m.castShadow = k !== "glass"; m.receiveShadow = true; cur.spin.add(m); return m;
+};
+const cyl = (k, r, y, h, x = 0, z = 0) => put(k, new THREE.CylinderGeometry(r, r, h, 40), x, y, z);
+const ext = (k, shape, y, h, bevel = .08) => put(k, new THREE.ExtrudeGeometry(shape, { depth: h - 2 * bevel, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, curveSegments: 48 }).translate(0, 0, bevel).rotateX(PI / 2), 0, y);
+const hole = (s, r, x = 0, y = 0) => { s.holes.push(new THREE.Path().absarc(x, y, r, 0, PI * 2, true)); return s; };
+const circle = r => new THREE.Shape().absarc(0, 0, r, 0, PI * 2);
+const ring = (r, i) => hole(circle(r), i);
+function gear(r, n, arms = 5) {
+  const s = new THREE.Shape(), a = PI * 2 / n, t = Math.min(.28, r * .2);
+  for (let i = 0; i < n; i++) [[-.3, -t], [-.14, t], [.14, t], [.3, -t]].forEach(([f, d], k) => s[i || k ? "lineTo" : "moveTo"]((r + d) * Math.cos((i + f) * a), (r + d) * Math.sin((i + f) * a)));
+  if (arms) for (let i = 0; i < arms; i++) {
+    const b = i * PI * 2 / arms, w = PI * 2 / arms, h = new THREE.Path();
+    h.absarc(0, 0, r - .8, b + .1, b + w - .1); h.absarc(0, 0, r * .3, b + w - .3, b + .3, true); h.closePath(); s.holes.push(h);
+  }
+  return s;
+}
+const wheel = (r, n, y, py, pr, y0, y1) => { // wheel, its pinion and its arbor
+  ext("brass", gear(r, n), y + .15, .3, .03); ext("steel", gear(pr, 9, 0), py + .35, .7, .03); cyl("steel", .22, (y0 + y1) / 2, y0 - y1);
+};
+const jewel = (x, z, y) => { cyl("brass", .75, y, .1, x, z); cyl("ruby", .5, y - .04, .12, x, z); };
+const screw = (x, z, y) => { cyl("blue", .62, y - .1, .3, x, z); put("steel", new THREE.BoxGeometry(1, .06, .16), x, y - .24, z).rotation.y = x * 7 + z; };
+const pillar = (x, z, y0, y1) => cyl("brushed", .8, (y0 + y1) / 2, y0 - y1, x, z);
+const spiral = (k, turns, r0, r1, y, w) => {
+  const pts = []; for (let i = 0; i <= turns * 28; i++) { const q = i / (turns * 28), a = q * turns * PI * 2, r = r0 + (r1 - r0) * q; pts.push(new THREE.Vector3(r * Math.cos(a), 0, r * Math.sin(a))); }
+  const m = put(k, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), turns * 40, .07, 6), 0, y); m.scale.y = w; return m;
+};
+const hand = (k, len, w, y, hub) => { const s = new THREE.Shape(); s.moveTo(-w * .4, 2.2); s.lineTo(-w, -len * .55); s.lineTo(0, -len); s.lineTo(w, -len * .55); s.lineTo(w * .4, 2.2); s.closePath(); ext(k, s, y + .1, .16, .02); cyl(k, hub, y, .4); };
+
+// ---- Parts: id, name, note, side (1 dial, -1 back), what must come off first, axis position, builder
+const parts = [], by = {};
+function part(id, name, note, side, needs, x, z, build, opt = {}) {
+  const g = new THREE.Group(), spin = new THREE.Group(); g.add(spin); scene.add(g);
+  cur = { id, name, note, side, needs, home: new THREE.Vector3(x, 0, z), g, spin, mats: {}, on: true, t: 0, wait: 0, dir: new THREE.Vector3(0, side, 0), ...opt };
+  build(); const box = new THREE.Box3().setFromObject(spin); cur.box = box; cur.mid = (box.min.y + box.max.y) / 2;
+  cur.size = Math.max(box.max.x - box.min.x, box.max.z - box.min.z); spin.traverse(o => { o.userData.part = cur; });
+  parts.push(cur); by[id] = cur;
+}
+const strap = s => () => {
+  const w = 9, sh = new THREE.Shape(); sh.moveTo(-w, 0); sh.lineTo(w, 0); sh.lineTo(w - 1.5, 30 * s); sh.quadraticCurveTo(0, 37 * s, 1.5 - w, 30 * s); sh.closePath();
+  ext("leather", sh, -1, 2.4, .5); cyl("steel", .6, -2.2, 19, 0, 0).rotation.z = PI / 2;
+  for (const x of [-1, 1]) for (let i = 0; i < 14; i++) put("thread", new THREE.BoxGeometry(.25, .15, 1.2), x * (7.9 - i * .1), -.98, s * (2.5 + i * 2));
+};
+part("strapA", "Upper strap", "Leather, held between the lugs by a sprung bar.", 1, [], 0, -20.5, strap(-1), { dir: new THREE.Vector3(0, 0, -1) });
+part("strapB", "Lower strap", "Straps come off first so nothing scratches while the case is open.", 1, [], 0, 20.5, strap(1), { dir: new THREE.Vector3(0, 0, 1) });
+part("back", "Case back", "Screws in against a gasket to keep water out. The notches take a case wrench.", -1, ["strapA", "strapB"], 0, 0, () => { ext("steel", gear(15, 24, 0), -8.4, 1, .1); ext("brushed", circle(13), -9.3, .4); }, { screw: true });
+part("bezel", "Bezel", "The polished ring that clamps the crystal in place.", 1, ["strapA", "strapB"], 0, 0, () => { put("steel", new THREE.LatheGeometry([[14, 3.4], [17, 3.4], [16.6, 4.3], [14.8, 5.1], [14, 5], [14, 3.4]].map(p => new THREE.Vector2(...p)), 96)); });
+part("crystal", "Crystal", "Synthetic sapphire: only diamond and a few other materials will scratch it.", 1, ["bezel"], 0, 0, () => { ext("glass", circle(13.7), 5, 1, .2); });
+part("crown", "Crown and stem", "Winds the watch and sets the hands. It has to slide out before the movement can leave the case.", -1, ["back"], 0, 0, () => {
+  const c = ext("steel", gear(2.5, 26, 0), 0, 3, .12); c.rotation.z = PI / 2; c.position.set(17.5, -.4, 0); cyl("steel", .4, -.4, 5, 15.5, 0).rotation.z = PI / 2;
+}, { dir: new THREE.Vector3(1, 0, 0) });
+part("case", "Case", "Solid steel. With the crown and back gone, it lifts away from the movement.", 1, ["crystal", "crown"], 0, 0, () => {
+  ext("brushed", ring(17.2, 14), 3.4, 11.8, .3);
+  for (const x of [-1, 1]) for (const z of [-1, 1]) { const s = new THREE.Shape(); s.moveTo(x * 9.7, z * 13); s.lineTo(x * 13, z * 11); s.lineTo(x * 12.4, z * 21); s.quadraticCurveTo(x * 11.6, z * 23, x * 9.7, z * 22.5); s.closePath(); ext("steel", s, 1, 6.4, .3); }
+});
+part("second", "Seconds hand", "Sweeps in small steps, several to the second. Lift it straight up.", 1, ["crystal"], 0, 0, () => { put("blue", new THREE.BoxGeometry(.22, .14, 16), 0, 3.5, -4.4); cyl("blue", .6, 3.5, .4); cyl("blue", .8, 3.5, .14, 0, 3); });
+part("minute", "Minute hand", "Pressed onto the cannon pinion. One turn an hour.", 1, ["second"], 0, 0, () => hand("blue", 10.6, .62, 3, .9));
+part("hour", "Hour hand", "Pressed onto the hour wheel. One turn in twelve hours.", 1, ["minute"], 0, 0, () => hand("blue", 7, .8, 2.5, 1.1));
+part("dial", "Dial", "A thin brass disc on two feet that plug into the mainplate.", 1, ["hour", "case"], 0, 0, () => {
+  ext("brass", ring(13, .5), 2, .4, .04);
+  const face = canvasTex(1024, 1024, g => {
+    const f = g.createRadialGradient(512, 512, 60, 512, 512, 512); f.addColorStop(0, "#eeb096"); f.addColorStop(1, "#c97f66"); g.fillStyle = f; g.fillRect(0, 0, 1024, 1024);
+    g.translate(512, 512); g.fillStyle = g.strokeStyle = "#2b2230"; g.textAlign = "center"; g.font = "600 44px Georgia,serif"; g.fillText("Going Train", 0, -190); g.font = "26px Georgia,serif"; g.fillText("automatic", 0, 220);
+    for (let i = 0; i < 60; i++) { g.fillRect(-2, -494, 4, i % 5 ? 16 : 28); g.rotate(PI / 30); }
+  });
+  put(new THREE.MeshStandardMaterial({ map: face, metalness: .35, roughness: .45 }), new THREE.CircleGeometry(12.9, 80).rotateX(-PI / 2), 0, 2.05);
+  for (let i = 0; i < 12; i++) { const a = i * PI / 6, m = put("steel", new THREE.BoxGeometry(i ? .55 : 1.3, .35, 2.4), Math.sin(a) * 10, 2.2, -Math.cos(a) * 10); m.rotation.y = -a; }
+  for (const z of [-11, 11]) cyl("brass", .4, .9, 1.6, 0, z);
+});
+part("hourwheel", "Hour wheel", "Under the dial, it slows the minute hand's motion twelve times for the hour hand.", 1, ["dial"], 0, 0, () => { ext("brass", ring(3.4, .6).clone(), 1.4, .3, .03); ext("brass", gear(3.7, 40, 0), 1.35, .2, .02); cyl("brass", .8, 1.55, .5); });
+part("rotor", "Winding rotor", "Swings with your wrist and winds the mainspring. The heavy rim is what gives it pull.", -1, ["back"], 0, 0, () => {
+  const s = new THREE.Shape(); s.absarc(0, 0, 12.6, 0, PI); s.lineTo(-2, 0); s.absarc(0, 0, 2, PI, PI * 2); s.closePath();
+  for (let i = 0; i < 3; i++) { const h = new THREE.Path(), a = i * PI / 3 + .12, b = a + PI / 3 - .24; h.absarc(0, 0, 9, a, b); h.absarc(0, 0, 3.6, b - .1, a + .1, true); h.closePath(); s.holes.push(h); }
+  ext("bridge", s, -6.7, .5); const rim = new THREE.Shape(); rim.absarc(0, 0, 12.6, 0, PI); rim.absarc(0, 0, 9.6, PI, 0, true); rim.closePath(); ext("brass", rim, -7.1, .7); cyl("steel", 1.2, -7.2, .5); screw(0, 0, -7.4);
+});
+part("autobridge", "Automatic bridge", "Carries the rotor's bearing. Takes the winding down to the ratchet wheel.", -1, ["rotor", "case"], 0, 0, () => { const s = ring(6.6, .5); for (let i = 0; i < 3; i++) hole(s, 1.6, 4 * Math.cos(i * 2.09 + .5), 4 * Math.sin(i * 2.09 + .5)); ext("bridge", s, -5.75, .6); cyl("steel", 1, -6.4, .5); for (let i = 0; i < 3; i++) screw(5.5 * Math.cos(i * 2.09 + 1.5), 5.5 * Math.sin(i * 2.09 + 1.5), -6.35); });
+part("cock", "Balance cock", "Holds the top pivot of the balance. One slip here bends a pivot thinner than a hair.", -1, ["autobridge"], -1.2, -7.6, () => {
+  const s = new THREE.Shape(), a = Math.atan2(-3.2, -4.3); s.absarc(0, 0, 1.3, a + PI / 2, a - PI / 2, true); s.absarc(-4.3, -3.2, 1.5, a - PI / 2, a + PI / 2); s.closePath();
+  ext("bridge", s, -4.75, .7); pillar(-4.3, -3.2, -1, -4.8); jewel(0, 0, -5.48); screw(-4.3, -3.2, -5.45);
+});
+part("balance", "Balance and hairspring", "The heartbeat. The spring swings the wheel back and forth at a steady rate, and that is what keeps time.", -1, ["cock"], -1.2, -7.6, () => {
+  ext("brass", ring(3.5, 2.95), -3.45, .55, .06); put("brass", new THREE.BoxGeometry(6.2, .3, .5), 0, -3.7, 0); cyl("steel", .2, -2.8, 3.6);
+  for (let i = 0; i < 4; i++) cyl("steel", .3, -3.7, .7, 3.2 * Math.cos(i * PI / 2 + .8), 3.2 * Math.sin(i * PI / 2 + .8)); spiral("spring", 6, .5, 2.3, -4.35, 2);
+});
+part("fork", "Pallet fork", "Locks and releases the escape wheel one tooth at a time. This is the tick.", -1, ["balance"], 2, -6.05, () => {
+  const a = Math.atan2(2.75, 1.2), s = new THREE.Shape(); s.moveTo(-1.7, .9); s.lineTo(-1.3, 1.25); s.lineTo(0, .5); s.lineTo(1.3, 1.25); s.lineTo(1.7, .9); s.lineTo(.25, -.4); s.lineTo(.2, -2); s.lineTo(-.2, -2); s.lineTo(-.25, -.4); s.closePath();
+  ext("steel", s, -2.3, .3, .03).rotation.y = -(a - PI / 2); cyl("steel", .2, -2.1, 2);
+  for (const q of [-1, 1]) cyl("ruby", .25, -2.45, .45, 1.55 * Math.cos(a - q * .95), 1.55 * Math.sin(a - q * .95));
+});
+part("trainbridge", "Train bridge", "One plate holding four wheels. Every pivot has to find its jewel at the same moment.", -1, ["autobridge", "fork"], 0, 0, () => {
+  const s = new THREE.Shape(); s.moveTo(-1.1, -1.3); s.lineTo(2.4, -4.9); s.lineTo(6, -5); s.absarc(0, 0, 12.3, -.42, 1.62); s.closePath(); ext("bridge", s, -4.2, .7);
+  [[0, 0], [.1, 5.6], [3.6, 2.9], [3.2, -3.3]].forEach(p => jewel(...p, -4.93)); [[11.2, 0], [5.6, 9.8]].forEach(p => { pillar(...p, -1, -4.3); screw(...p, -4.9); });
+});
+part("escape", "Escape wheel", "Hands power to the balance in tiny, equal pushes.", -1, ["trainbridge"], 3.2, -3.3, () => { const s = new THREE.Shape(); for (let i = 0; i < 15; i++) { const a = i * PI * 2 / 15; s[i ? "lineTo" : "moveTo"](1.55 * Math.cos(a), 1.55 * Math.sin(a)); s.lineTo(2.1 * Math.cos(a + .3), 2.1 * Math.sin(a + .3)); s.lineTo(1.6 * Math.cos(a + .32), 1.6 * Math.sin(a + .32)); } s.closePath(); hole(s, .9); ext("steel", s, -2.25, .25, .02); put("steel", new THREE.BoxGeometry(2.4, .2, .3), 0, -2.38, 0); put("steel", new THREE.BoxGeometry(.3, .2, 2.4), 0, -2.38, 0); ext("steel", gear(.6, 7, 0), -3.4, .6, .03); cyl("steel", .18, -2.6, 3); });
+part("fourth", "Seconds wheel", "Sits dead centre and turns once a minute. Its long arbor carries the seconds hand.", -1, ["trainbridge"], 0, 0, () => wheel(4, 60, -3.7, -2.2, .8, 1.9, -4.2));
+part("third", "Third wheel", "The go-between, speeding the motion up on its way to the seconds.", -1, ["fourth"], 3.6, 2.9, () => wheel(3.8, 56, -2.2, -3.25, .8, -1, -4.2));
+part("secondwheel", "Great wheel", "First stop after the barrel. It also drives the minute hand.", -1, ["trainbridge"], .1, 5.6, () => wheel(3.6, 54, -3.25, -1.8, 1, -1, -4.2));
+part("ratchet", "Ratchet wheel", "Turns the barrel arbor to wind the spring, and only one way.", -1, ["autobridge"], -6, 3.6, () => { ext("steel", gear(3.4, 36, 0), -5.05, .35, .03); screw(0, 0, -5.4); });
+part("barrelbridge", "Barrel bridge", "Held by heavy screws, because it takes the full force of the mainspring.", -1, ["ratchet"], 0, 0, () => {
+  const s = new THREE.Shape(); s.moveTo(-1.6, -1.2); s.lineTo(-1.6, 12); s.absarc(0, 0, 12.3, 1.72, 3.32); s.closePath(); ext("bridge", s, -4.2, .7); [[-11.2, -.6], [-3.6, 11]].forEach(p => { pillar(...p, -1, -4.3); screw(...p, -4.9); });
+});
+part("lid", "Barrel lid", "Snaps into the drum. On a real watch the power is let down long before this, or the spring leaps out.", -1, ["barrelbridge", "secondwheel", "fourth"], -6, 3.6, () => { ext("brass", ring(4.7, .6), -3, .2, .03); });
+part("mainspring", "Mainspring", "A long ribbon of steel alloy. All the energy in the watch is stored here.", -1, ["lid"], -6, 3.6, () => { spiral("spring", 9, 1.1, 4.3, -2.2, 9); cyl("steel", .9, -2.2, 1.5); cyl("steel", .4, -3, 3.8); });
+part("drum", "Barrel drum", "Turns slowly as the spring unwinds. The teeth on its rim drive the whole train.", -1, ["mainspring"], -6, 3.6, () => { ext("brass", gear(5.4, 72, 0), -1.25, .3, .03); ext("brass", ring(4.9, 4.6), -1.5, 1.5, .04); });
+part("plate", "Mainplate", "The foundation. Everything else is screwed, pressed or pivoted onto it.", -1, parts.map(p => p.id), 0, 0, () => {
+  const s = ring(13, .5); ext("brushed", s, 1, 2, .15); [[.1, 5.6], [3.6, 2.9], [3.2, -3.3], [2, -6.05], [-1.2, -7.6]].forEach(p => jewel(...p, -1.02));
+  [[11.2, 0], [5.6, 9.8], [-11.2, -.6], [-3.6, 11], [-5.5, -10.8]].forEach(p => cyl("brass", .95, -1, .1, ...p));
+});
+const plate = parts.pop(); delete plate.needs;
+
+// ---- Bench layout: parked parts sit on shelves either side of the watch
+const near = () => portrait ? .36 : .5; // share of the full distance used for a whole watch
+let portrait = null, full = 1, touched = false; // touched: the player has moved the camera
+function layout() {
+  const p = innerWidth < innerHeight; if (p === portrait) return; portrait = p;
+  const side = [{ s: -1, u: 0, v: 0, h: 0, i: [] }, { s: 1, u: 0, v: 0, h: 0, i: [] }], W = 66;
+  [...parts].sort((a, b) => b.size - a.size).forEach(q => {
+    const b = side[0].v + side[0].h <= side[1].v + side[1].h ? side[0] : side[1], d = q.size + 3;
+    if (b.u + d > W) { b.v += b.h; b.u = b.h = 0; } b.h = Math.max(b.h, d);
+    q.spot = [b, b.u + d / 2, b.v + d / 2]; b.u += d;
+  });
+  for (const q of parts) {
+    const [b, u, v] = q.spot, x = b.s * (21 + u), z = v - (b.v + b.h) / 2 - (p ? 0 : 16), cx = (q.box.min.x + q.box.max.x) / 2, cz = (q.box.min.z + q.box.max.z) / 2, f = q.side < 0;
+    q.park = new THREE.Vector3((p ? z : x) - (f ? -cx : cx), f ? q.box.max.y : -q.box.min.y, (p ? x : z) - cz);
+    q.parkQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), f ? PI : 0);
+  }
+  camera.position.set(0, p ? 215 : 120, p ? 150 : 105); orbit.target.set(0, 8, 0); full = p ? 390 : 265 * innerHeight / Math.max(300, innerWidth - 300); touched = false; camera.position.sub(orbit.target).setLength(full * near()).add(orbit.target);
+}
+
+// ---- Rules: a part comes off once everything covering it is off, and goes on once everything under it is on
+let helped = false, flip = 0, flipTo = 0, mistakes = 0, stripped = false, auto = 0, hot = null;
+const offCount = () => parts.filter(p => !p.on).length;
+const blockers = p => p.on ? p.needs.map(i => by[i]).filter(q => q.on) : parts.filter(q => q.needs.includes(p.id) && !q.on);
+const say = (title, text) => { $("card").innerHTML = `<b>${title}</b>${text}`; };
+const flash = p => { p.flash = 1; };
+function use(p, byHand = true) {
+  if (p === plate) return say(p.name, p.note);
+  const b = blockers(p);
+  if (b.length) { mistakes++; b.forEach(flash); say(p.name, p.on ? `Can't come off yet. First remove: ${b[0].name.toLowerCase()}.` : `Can't go on yet. First fit: ${b[0].name.toLowerCase()}.`); return refresh(); }
+  if (byHand) stop();
+  const want = p.side > 0 ? 0 : PI; p.wait = 0;
+  if (Math.abs(flipTo - want) > 1) { flipTo = want; p.wait = .7; }
+  p.on = !p.on; say(p.name, p.note);
+  if (offCount() === parts.length) { stripped = true; helped = false; say("Down to the mainplate", "Every part is on the bench. Now put it back together: start with the barrel drum."); }
+  if (!offCount() && stripped) { stripped = false; flipTo = 0; say("It runs", helped ? "Set to your local time. Rebuild it yourself to finish this watch." : `Fully rebuilt with ${mistakes} wrong move${mistakes === 1 ? "" : "s"}, and set to your local time.`); if (!helped) finish(); mistakes = 0; }
+  refresh();
+}
+function finish() { // the puzzle page reads the same list; this is watch 2, index 1
+  try { const d = JSON.parse(localStorage.getItem("going-train-2")) || (JSON.parse(localStorage.getItem("going-train")) || []).map(i => i ? i + 1 : 0); if (!d.includes(1)) d.push(1); localStorage.setItem("going-train-2", JSON.stringify(d)); } catch (e) {}
+  $("next").hidden = false;
+}
+$("next").onclick = () => { location.href = "./#3"; };
+function refresh() {
+  const n = offCount(); $("status").textContent = `${n} of ${parts.length} parts off · ${mistakes} wrong move${mistakes === 1 ? "" : "s"}`;
+  $("auto").textContent = auto ? "Stop" : n && (stripped || n === parts.length) ? "Rebuild it for me" : "Strip it for me";
+  parts.forEach(p => { p.btn.className = p.on ? "" : "off"; p.btn.textContent = p.name + (p.on ? "" : " (off)"); });
+}
+function stop() { clearInterval(auto); auto = 0; }
+$("auto").onclick = () => {
+  if (auto) { stop(); return refresh(); }
+  const build = stripped && offCount() > 0;
+  if (build) helped = true;
+  const step = () => {
+    const c = parts.filter(p => p.on !== build && !blockers(p).length), up = flipTo ? -1 : 1, p = c.find(q => q.side === up) || c[0];
+    if (p) use(p, false);
+    if (!parts.some(q => q.on !== build)) { stop(); refresh(); }
+  };
+  auto = setInterval(step, 650); step(); refresh();
+};
+$("flip").onclick = () => { flipTo = flipTo ? 0 : PI; };
+parts.forEach(p => { p.btn = document.createElement("button"); p.btn.onclick = () => use(p); p.btn.onpointerenter = () => { hot = p; }; p.btn.onpointerleave = () => { hot = null; }; $("list").append(p.btn); });
+
+// ---- Picking
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2(), all = [...parts, plate]; let down = null;
+renderer.domElement.addEventListener("wheel", () => { touched = true; }, { passive: true });
+const pick = e => { const r = renderer.domElement.getBoundingClientRect(); mouse.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2); ray.setFromCamera(mouse, camera); return ray.intersectObjects(all.map(p => p.g))[0]?.object.userData.part; };
+renderer.domElement.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener("pointermove", e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) touched = true; if (e.pointerType === "mouse" && !e.buttons) { hot = pick(e) || null; view.style.cursor = hot ? "pointer" : "grab"; } });
+renderer.domElement.addEventListener("pointerup", e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) { const p = pick(e); if (p) use(p); } down = null; });
+
+// ---- Animation
+const watchQ = new THREE.Quaternion(), Z = new THREE.Vector3(0, 0, 1), v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), clock = new THREE.Clock();
+const ease = t => t * t * (3 - 2 * t); let beat = 0, spread = 0;
+function pose(p, dt) {
+  if (p.wait > 0) p.wait -= dt; else p.t = Math.max(0, Math.min(1, p.t + (p.on ? -dt : dt) / 1.1));
+  const out = v => v.applyQuaternion(watchQ).add(v2.set(0, 14 + spread * 40, 0));
+  v1.copy(p.home); v1.y += p.mid * spread * 4.5;
+  const a = Math.min(1, p.t / .35), k = ease(Math.max(0, (p.t - .35) / .65));
+  v1.addScaledVector(p.dir, ease(a) * 12); out(v1);
+  if (p.park) { v1.lerp(p.park, k); v1.y += Math.sin(k * PI) * 14; }
+  p.g.position.copy(v1); p.g.quaternion.copy(watchQ); if (p.parkQ) p.g.quaternion.slerp(p.parkQ, k);
+  if (p.screw) p.spin.rotation.y = a * 9;
+  p.flash = Math.max(0, (p.flash || 0) - dt); const e = p.flash > 0 ? p.flash : hot === p ? .22 : 0;
+  if (e !== p.lit) { p.lit = e; for (const k in p.mats) { const m = p.mats[k]; m.emissive.set(e ? (p.flash > 0 ? "#ff3020" : "#f0c25a") : LOOK[k].emissive || "#000"); m.emissiveIntensity = e || 1; } }
+}
+const works = ["drum", "mainspring", "lid", "barrelbridge", "secondwheel", "third", "fourth", "escape", "trainbridge", "fork", "balance", "cock"];
+function tick() {
+  const dt = Math.min(.05, clock.getDelta());
+  flip += (flipTo - flip) * Math.min(1, dt * 5); watchQ.setFromAxisAngle(Z, flip); spread += (+$("spread").value - spread) * Math.min(1, dt * 8);
+  parts.forEach(p => pose(p, dt)); pose(plate, dt);
+  orbit.target.y = 8 + spread * 30;
+  if (!touched) { // pull back as the bench fills up
+    const want = full * Math.max(offCount() > 2 ? 1 : near(), near() + spread * .4), d = v1.copy(camera.position).sub(orbit.target), len = d.length();
+    camera.position.copy(orbit.target).addScaledVector(d, (len + (want - len) * Math.min(1, dt * 2)) / len);
+  }
+  if (works.every(i => by[i].on && by[i].t === 0)) {
+    beat += dt; const s = Math.floor(beat * 6) / 6 * PI / 30; // six ticks a second
+    by.balance.spin.rotation.y = Math.sin(beat * 6 * PI) * 2.2; by.fork.spin.rotation.y = Math.sin(beat * 6 * PI) > 0 ? .09 : -.09;
+    by.escape.spin.rotation.y = s * 6.7; by.fourth.spin.rotation.y = -s; by.third.spin.rotation.y = s * .21; by.secondwheel.spin.rotation.y = -s * .044; by.drum.spin.rotation.y = s * .008;
+    const d = new Date(), m = d.getMinutes() + d.getSeconds() / 60;
+    if (by.second.on) by.second.spin.rotation.y = -Math.floor((d.getSeconds() + d.getMilliseconds() / 1000) * 6) / 6 * PI / 30;
+    if (by.minute.on) by.minute.spin.rotation.y = -m * PI / 30; if (by.hour.on) by.hour.spin.rotation.y = -(d.getHours() % 12 + m / 60) * PI / 6;
+  }
+  if (by.rotor.on) by.rotor.spin.rotation.y = Math.sin(clock.elapsedTime * .9) * .5 + orbit.getAzimuthalAngle();
+  orbit.update(); renderer.render(scene, camera); requestAnimationFrame(tick);
+}
+function resize() { const p = innerWidth <= 700, w = innerWidth, h = innerHeight; camera.aspect = w / h;
+  camera.setViewOffset(w, h, p ? 0 : -150, p ? h * .2 : 0, w, h); // keep the watch clear of the panel
+  renderer.setSize(innerWidth, innerHeight); layout(); }
+addEventListener("resize", resize); resize(); refresh();
+say("Automatic", "In for a full service. Click a part to take it off, then rebuild it. Drag to look around, scroll or pinch to zoom. Start with the straps.");
+tick();
+</script>
+</body>
+</html>
